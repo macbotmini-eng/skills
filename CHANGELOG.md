@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.41.0](https://github.com/aibtcdev/skills/compare/skills-v0.40.0...skills-v0.41.0) (2026-04-21)
+
+
+### Features
+
+* add bitflow-limit-order (BFF Skills Comp Day 18 winner by @ClankOS) ([#329](https://github.com/aibtcdev/skills/issues/329)) ([8aa5d3f](https://github.com/aibtcdev/skills/commit/8aa5d3f93bfff9c778b35904c80c8de5b92e8a8e))
+* add hodlmm-arb-executor (BFF Skills Comp Day 20 winner by [@ronkenx9](https://github.com/ronkenx9)) ([#326](https://github.com/aibtcdev/skills/issues/326)) ([5472699](https://github.com/aibtcdev/skills/commit/54726995fc9b60a17177f1d433d064cb970428c6))
+* add hodlmm-flow (BFF Skills Comp Day 19 winner by @ClankOS) ([#328](https://github.com/aibtcdev/skills/issues/328)) ([7839339](https://github.com/aibtcdev/skills/commit/7839339f70823eb0ab9e7adf62669571a9a193fc))
+* add stacks-alpha-engine (BFF Skills Comp Day 13 winner by [@cliqueengagements](https://github.com/cliqueengagements)) ([#339](https://github.com/aibtcdev/skills/issues/339)) ([7c5ca44](https://github.com/aibtcdev/skills/commit/7c5ca4479fd0ea712837a57626d351d2585d7487))
+
 ## [0.40.0](https://github.com/aibtcdev/skills/compare/skills-v0.39.0...skills-v0.40.0) (2026-04-16)
 
 
