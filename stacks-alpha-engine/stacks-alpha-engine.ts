@@ -104,10 +104,10 @@ interface TokenMeta { symbol: string; contract: string; decimals: number; ftSuff
 const TOKENS: Record<string, TokenMeta> = {
   sbtc:   { symbol: "sBTC",   contract: SBTC_TOKEN,   decimals: 8, ftSuffix: "::sbtc-token" },
   stx:    { symbol: "STX",    contract: "stx",        decimals: 6, ftSuffix: "" },
-  usdcx:  { symbol: "USDCx",  contract: USDCX_TOKEN,  decimals: 6, ftSuffix: "::usdcx" },
-  usdh:   { symbol: "USDh",   contract: USDH_TOKEN,   decimals: 8, ftSuffix: "::usdh-token" },
-  susdh:  { symbol: "sUSDh",  contract: SUSDH_TOKEN,  decimals: 8, ftSuffix: "::susdh-token" },
-  aeusdc: { symbol: "aeUSDC", contract: AEUSDC_TOKEN, decimals: 6, ftSuffix: "::bridged-usdc" },
+  usdcx:  { symbol: "USDCx",  contract: USDCX_TOKEN,  decimals: 6, ftSuffix: "::usdcx-token" },
+  usdh:   { symbol: "USDh",   contract: USDH_TOKEN,   decimals: 8, ftSuffix: "::usdh" },
+  susdh:  { symbol: "sUSDh",  contract: SUSDH_TOKEN,  decimals: 8, ftSuffix: "::susdh" },
+  aeusdc: { symbol: "aeUSDC", contract: AEUSDC_TOKEN, decimals: 6, ftSuffix: "::aeUSDC" },
 };
 
 // == Types ====================================================================
@@ -1435,7 +1435,7 @@ async function _runPipeline(wallet: string, command: string, opts: Record<string
   const reserve = await checkReserve();
 
   // --confirm gate for emergency too
-  const confirmed = opts.confirm === "true" || opts.confirm === "";
+  const confirmed = opts.confirm === true;
 
   // Emergency bypasses guardian
   if (command === "emergency") {
@@ -1907,7 +1907,7 @@ program
   .action(async (opts: Record<string, string>) => {
     const result = await runPipeline(opts.wallet, "deploy", opts);
     console.log(JSON.stringify(result, null, 2));
-    if (result.status !== "ok") process.exit(1);
+    if (result.status === "error") process.exit(1);
   });
 
 program
@@ -1919,7 +1919,7 @@ program
   .action(async (opts: Record<string, string>) => {
     const result = await runPipeline(opts.wallet, "withdraw", opts);
     console.log(JSON.stringify(result, null, 2));
-    if (result.status !== "ok") process.exit(1);
+    if (result.status === "error") process.exit(1);
   });
 
 program
@@ -1931,7 +1931,7 @@ program
   .action(async (opts: Record<string, string>) => {
     const result = await runPipeline(opts.wallet, "rebalance", opts);
     console.log(JSON.stringify(result, null, 2));
-    if (result.status !== "ok") process.exit(1);
+    if (result.status === "error") process.exit(1);
   });
 
 program
@@ -1946,7 +1946,7 @@ program
   .action(async (opts: Record<string, string>) => {
     const result = await runPipeline(opts.wallet, "migrate", opts);
     console.log(JSON.stringify(result, null, 2));
-    if (result.status !== "ok") process.exit(1);
+    if (result.status === "error") process.exit(1);
   });
 
 program
