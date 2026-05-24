@@ -80,8 +80,7 @@ If Step 3 was interrupted before the swap landed (e.g. timeout during confirmati
 ```bash
 NETWORK=mainnet bun run bitflow-funding-coordinator/bitflow-funding-coordinator.ts resume \
   --wallet <your-stacks-address> \
-  --txid <broadcast-swap-txid> \
-  --confirm FUND
+  --txid <broadcast-swap-txid>
 ```
 
 Expected output: re-reads on-chain status of the supplied txid against the checkpoint. Will not re-broadcast a leg whose recorded txid shows `tx_status: success`. The resume path runs three guards before accepting the txid:

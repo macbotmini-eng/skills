@@ -77,8 +77,17 @@ const DEFAULT_WAIT_SECONDS = 300;
 const DEFAULT_MEMPOOL_DEPTH_LIMIT = 0;
 const DEFAULT_HANDOFF_LABEL = "bitflow-hodlmm-zest-yield-loop";
 const STATE_ROOT = path.join(os.homedir(), ".aibtc", "state", "bitflow-funding-coordinator");
-const SWAP_SKILL = path.join("skills", "bitflow-swap-aggregator", "bitflow-swap-aggregator.ts");
-const NONCE_MANAGER_SKILL = path.join("skills", "nonce-manager", "nonce-manager.ts");
+// Resolve sibling-skill paths relative to THIS file, not the caller's cwd —
+// otherwise `doctor` reports nonceManagerDeclared=false when the skill is
+// invoked from a directory other than the skills root. Works in both flat
+// (aibtcdev/skills) and nested (vendored under `skills/`) deployment layouts
+// since both place sibling skills as immediate siblings of this file's parent
+// directory. Closes arc0btc review item:
+// https://github.com/aibtcdev/skills/pull/386#pullrequestreview-4315520356
+const SCRIPT_DIR = path.dirname(new URL(import.meta.url).pathname);
+const SKILLS_ROOT = path.dirname(SCRIPT_DIR);
+const SWAP_SKILL = path.join(SKILLS_ROOT, "bitflow-swap-aggregator", "bitflow-swap-aggregator.ts");
+const NONCE_MANAGER_SKILL = path.join(SKILLS_ROOT, "nonce-manager", "nonce-manager.ts");
 // Expected swap function names on Bitflow's executable router contracts. Used by
 // runResume to verify a synthesized checkpoint actually points at a swap tx and not
 // some unrelated success tx — Diego review #4230235768 blocking item 3.
@@ -271,57 +280,99 @@ function toCliArgs(opts: SharedOptions, command: "doctor" | "plan" | "run"): str
     push("--fee-ustx", opts.feeUstx);
   }
   push("--min-gas-reserve-ustx", opts.minGasReserveUstx);
-  push("--mempool-depth-limit", opts.mempoolDepthLimit ?? String(DEFAULT_MEMPOOL_DEPTH_LIMIT));
+  // --mempool-depth-limit is a write-path gate; whether the swap-aggregator's
+  // `doctor` honors or ignores it is upstream-dependent. Gate on non-doctor
+  // commands for cleanliness. arc0btc review item:
+  // https://github.com/aibtcdev/skills/pull/386#pullrequestreview-4301996195
+  if (command !== "doctor") {
+    push("--mempool-depth-limit", opts.mempoolDepthLimit ?? String(DEFAULT_MEMPOOL_DEPTH_LIMIT));
+  }
   push("--wait-seconds", opts.waitSeconds);
   if (command === "run") args.push("--confirm", "SWAP");
   return args;
 }
 
-async function runPrimitive(args: string[]): Promise<JsonMap> {
-  const fullArgs = ["run", SWAP_SKILL, ...args];
-  const child = spawn("bun", fullArgs, {
-    cwd: process.cwd(),
-    env: process.env,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  const stdout: Buffer[] = [];
-  const stderr: Buffer[] = [];
-  child.stdout.on("data", (chunk) => stdout.push(Buffer.from(chunk)));
-  child.stderr.on("data", (chunk) => stderr.push(Buffer.from(chunk)));
-  const code = await new Promise<number | null>((resolve) => child.on("close", resolve));
-  const out = Buffer.concat(stdout).toString("utf8").trim();
-  const err = Buffer.concat(stderr).toString("utf8").trim();
-  let parsed: JsonMap | null = null;
-  if (out) {
-    try {
-      parsed = JSON.parse(out) as JsonMap;
-    } catch {
-      throw new Error(`bitflow-swap-aggregator returned non-JSON output: ${out.slice(0, 240)}`);
+// Subprocess timeout via AbortController. Without this, a hung
+// bitflow-swap-aggregator (network stall, deadlock, stalled Hiro call) would
+// hang the parent indefinitely while the nonce lease is held — checkpoint
+// stays at `acquired`, no further writes possible from this wallet until
+// manual cleanup. arc0btc flagged this as the worst-case stuck state for a
+// write-path skill:
+// https://github.com/aibtcdev/skills/pull/386#pullrequestreview-4301996195
+async function runPrimitive(args: string[], timeoutMs = 60_000): Promise<JsonMap> {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
+  try {
+    const fullArgs = ["run", SWAP_SKILL, ...args];
+    const child = spawn("bun", fullArgs, {
+      cwd: process.cwd(),
+      env: process.env,
+      stdio: ["ignore", "pipe", "pipe"],
+      signal: ac.signal,
+    });
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    child.stdout.on("data", (chunk) => stdout.push(Buffer.from(chunk)));
+    child.stderr.on("data", (chunk) => stderr.push(Buffer.from(chunk)));
+    const code = await new Promise<number | null>((resolve) => child.on("close", resolve));
+    const out = Buffer.concat(stdout).toString("utf8").trim();
+    const err = Buffer.concat(stderr).toString("utf8").trim();
+    let parsed: JsonMap | null = null;
+    if (out) {
+      try {
+        parsed = JSON.parse(out) as JsonMap;
+      } catch {
+        throw new Error(`bitflow-swap-aggregator returned non-JSON output: ${out.slice(0, 240)}`);
+      }
     }
+    if (code !== 0 && !parsed) {
+      if (ac.signal.aborted) {
+        throw new BlockedError(
+          "SUBPROCESS_TIMEOUT",
+          `bitflow-swap-aggregator did not return within ${timeoutMs}ms.`,
+          "Inspect bitflow-swap-aggregator and Hiro connectivity; if the nonce lease is still held, run nonce-manager release before retrying.",
+        );
+      }
+      throw new Error(`bitflow-swap-aggregator failed with exit ${code}${err ? `: ${err.slice(0, 240)}` : ""}`);
+    }
+    if (!parsed) throw new Error("bitflow-swap-aggregator returned empty output");
+    return parsed;
+  } finally {
+    clearTimeout(timer);
   }
-  if (code !== 0 && !parsed) {
-    throw new Error(`bitflow-swap-aggregator failed with exit ${code}${err ? `: ${err.slice(0, 240)}` : ""}`);
-  }
-  if (!parsed) throw new Error("bitflow-swap-aggregator returned empty output");
-  return parsed;
 }
 
 // Shell out to the nonce-manager skill for sender-nonce serialization across
 // concurrent writers. PRD safety req #6: "Nonce-manager must serialize write
 // execution: acquire → write → release." Diego review #4230235768 blocking item 1.
-async function runNonceManager(args: string[]): Promise<JsonMap> {
-  const fullArgs = ["run", NONCE_MANAGER_SKILL, ...args];
-  const child = spawn("bun", fullArgs, { cwd: process.cwd(), env: process.env, stdio: ["ignore", "pipe", "pipe"] });
-  const stdout: Buffer[] = [];
-  const stderr: Buffer[] = [];
-  child.stdout.on("data", (c) => stdout.push(Buffer.from(c)));
-  child.stderr.on("data", (c) => stderr.push(Buffer.from(c)));
-  const code = await new Promise<number | null>((resolve) => child.on("close", resolve));
-  const out = Buffer.concat(stdout).toString("utf8").trim();
-  const err = Buffer.concat(stderr).toString("utf8").trim();
-  if (!out && code !== 0) throw new Error(`nonce-manager failed with exit ${code}${err ? `: ${err.slice(0, 240)}` : ""}`);
-  if (!out) throw new Error("nonce-manager returned empty output");
-  try { return JSON.parse(out) as JsonMap; } catch { throw new Error(`nonce-manager returned non-JSON output: ${out.slice(0, 240)}`); }
+async function runNonceManager(args: string[], timeoutMs = 30_000): Promise<JsonMap> {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
+  try {
+    const fullArgs = ["run", NONCE_MANAGER_SKILL, ...args];
+    const child = spawn("bun", fullArgs, { cwd: process.cwd(), env: process.env, stdio: ["ignore", "pipe", "pipe"], signal: ac.signal });
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    child.stdout.on("data", (c) => stdout.push(Buffer.from(c)));
+    child.stderr.on("data", (c) => stderr.push(Buffer.from(c)));
+    const code = await new Promise<number | null>((resolve) => child.on("close", resolve));
+    const out = Buffer.concat(stdout).toString("utf8").trim();
+    const err = Buffer.concat(stderr).toString("utf8").trim();
+    if (!out && code !== 0) {
+      if (ac.signal.aborted) {
+        throw new BlockedError(
+          "SUBPROCESS_TIMEOUT",
+          `nonce-manager did not return within ${timeoutMs}ms.`,
+          "Inspect nonce-manager state; if the lease is stuck, manually release before retrying.",
+        );
+      }
+      throw new Error(`nonce-manager failed with exit ${code}${err ? `: ${err.slice(0, 240)}` : ""}`);
+    }
+    if (!out) throw new Error("nonce-manager returned empty output");
+    try { return JSON.parse(out) as JsonMap; } catch { throw new Error(`nonce-manager returned non-JSON output: ${out.slice(0, 240)}`); }
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function acquireNonce(wallet: string): Promise<number> {
@@ -407,7 +458,12 @@ function parseClarityOkUint(repr: string): number | null {
 // (post-write); explicit paths always prefer the post-write value where present.
 // Closes BitflowFinance/bff-skills#597 item 5.
 function readScalar(value: Json | undefined): Json | null {
-  if (typeof value === "string" || typeof value === "number") return String(value);
+  // Return numeric values as-is rather than coercing to String — downstream
+  // consumers expecting arithmetic types on handoff fields (expectedAmountOut,
+  // readyAmount, etc.) would otherwise get strings instead of numbers.
+  // arc0btc review item:
+  // https://github.com/aibtcdev/skills/pull/386#pullrequestreview-4301996195
+  if (typeof value === "string" || typeof value === "number") return value;
   return null;
 }
 
@@ -534,6 +590,16 @@ async function runPlan(opts: SharedOptions): Promise<void> {
 
 async function runFunding(opts: RunOptions): Promise<void> {
   try {
+    // Mainnet guard at the top of the write path — `doctor` enforces this too
+    // but a direct `run --confirm=FUND` invocation would otherwise reach the
+    // primitive without the check firing here. Defense-in-depth; the
+    // underlying bitflow-swap-aggregator has its own mainnet check, but for a
+    // skill explicitly tagged mainnet-only the guard belongs in the write
+    // entrypoint as well. arc0btc review item:
+    // https://github.com/aibtcdev/skills/pull/386#pullrequestreview-4301996195
+    if (NETWORK !== "mainnet") {
+      throw new BlockedError("MAINNET_ONLY", "bitflow-funding-coordinator is mainnet-only.", "Set NETWORK=mainnet.");
+    }
     const { wallet } = requireFundingArgs(opts);
     if (opts.confirm !== CONFIRM_TOKEN) {
       throw new BlockedError("CONFIRMATION_REQUIRED", "This write skill requires --confirm=FUND.", "Review plan output and rerun with --confirm=FUND.");
